@@ -1,4 +1,4 @@
-const CACHE = 'fitbuddy-v15';
+const CACHE = 'fitbuddy-v16';
 const ASSETS = ['index.html', 'manifest.json'];
 
 self.addEventListener('install', e => {
