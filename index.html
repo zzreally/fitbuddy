@@ -146,6 +146,7 @@ summary::-webkit-details-marker{display:none}
   <div class="card">
     <h2>周期结算</h2>
     <p class="small-note" style="margin-top:0">每天打开 App 自动结算前一天：缺口累进周期，满 <b>7700 千卡</b>（≈1kg 脂肪）自动提醒并开启新周期。</p>
+    <div id="cycleInfo" style="margin-top:8px;font-size:14px"></div>
     <div class="row" style="margin-top:10px">
       <button class="btn ghost" id="btnSettle">手动结算 / 校准</button>
       <button class="btn ghost" id="btnNotif">开启提醒通知</button>
@@ -274,6 +275,7 @@ summary::-webkit-details-marker{display:none}
   <div class="card">
     <h2>已完成的减脂周期</h2>
     <div id="histCycles" class="big-num" style="font-size:26px;text-align:center;color:var(--acc)">0 个</div>
+    <div id="histCycleList" style="margin-top:8px;font-size:14px"></div>
     <p class="small-note" style="text-align:center">每个周期 = 7700 千卡缺口 ≈ 减掉 1kg 脂肪</p>
   </div>
   <div class="card">
@@ -353,6 +355,10 @@ function load(){
   purgeRecycle();
   /* 老版本数据迁移：planDone 里的旧日期键保留，days 补齐字段 */
   Object.keys(S.days||{}).forEach(k=>{const d=S.days[k];if(!d.meals)d.meals=[];if(!d.workouts)d.workouts=[];if(isNaN(d.watch))d.watch=0});
+  /* v16 一次性迁移：已结算日冻结结算当天的 BMR —— 之后体重变化只影响新的一天，不再篡改历史缺口 */
+  Object.keys(S.days||{}).forEach(k=>{const d=S.days[k];
+    if(d.settled&&d.bmrSnap==null)d.bmrSnap=Math.round(calcBmr());});
+  if(!S.cycle.records)S.cycle.records=[];
 }
 const save=()=>localStorage.setItem(K,JSON.stringify(S));
 const day=t=>{if(!S.days[t])S.days[t]={meals:[],watch:0,workouts:[]};return S.days[t]};
@@ -362,27 +368,43 @@ function calcBmr(){
   const b=10*p.weight+6.25*p.height-5*p.age;
   return Math.round(p.sex==='m'?b+5:b-161);
 }
-function dayTdee(t){const d=S.days[t]||{watch:0,meals:[]};return calcBmr()+(d.watch||0)}
+function dayTdee(t){const d=S.days[t]||{watch:0,meals:[]};
+  /* 已结算日：用结算当天冻结的 BMR，体重后续变化不影响历史；未结算日：用当前 BMR */
+  const bmr=(d.settled&&d.bmrSnap!=null)?d.bmrSnap:calcBmr();
+  return Math.round(bmr+(d.watch||0));}
 function dayIntake(t){return (S.days[t]?.meals||[]).reduce((a,m)=>a+m.kcal,0)}
 function toast(msg){const t=$('#toast');t.textContent=msg;t.style.display='block';setTimeout(()=>t.style.display='none',2200)}
 
 /* ================= 周期结算 ================= */
+/* 周期账本重建（唯一真相源）：从全部已结算日按时间顺序重算
+   周期累计、已完成周期数、每个周期的起止日期与结算天数。
+   任何改动（结算/撤销/修正）后都调用它，保证账本永远自洽。 */
+function rebuildCycle(){
+  const keys=Object.keys(S.days).filter(k=>S.days[k].settled).sort();
+  let acc=0,done=0,cs=null,dc=0;const records=[];
+  keys.forEach(k=>{
+    if(!cs)cs=k;
+    dc++;
+    acc=Math.max(0,acc+(S.days[k].deficitSnap??0));
+    while(acc>=7700){acc-=7700;done++;records.push({start:cs,end:k,days:dc});cs=null;dc=0;}
+  });
+  S.cycle.accum=acc;S.cycle.done=done;S.cycle.records=records;
+  S.cycle.start=cs||null;S.cycle.days=dc;
+}
 function settle(silent){
-  const tk=todayKey();let changed=false;
+  const tk=todayKey();let changed=false,prevDone=S.cycle.done||0;
   Object.keys(S.days).sort().forEach(k=>{
     if(k>=tk)return;
     const d=S.days[k];
     if(d.settled)return;
     const deficit=dayTdee(k)-dayIntake(k);
-    S.cycle.accum=Math.max(0,(S.cycle.accum||0)+Math.round(deficit));
-    d.settled=true;d.deficitSnap=Math.round(deficit);changed=true;
-    if(d.deficitSnap>0)toast('📅 '+k+' 结算：缺口 '+d.deficitSnap+' 千卡，累进周期');
+    d.settled=true;d.deficitSnap=Math.round(deficit);
+    d.bmrSnap=Math.round(calcBmr());   /* 冻结结算当天的 BMR，体重后续变化不改历史 */
+    d.recalled=false;changed=true;
+    if(d.deficitSnap>0&&!silent)toast('📅 '+k+' 结算：缺口 '+d.deficitSnap+' 千卡，累进周期');
   });
-  while(S.cycle.accum>=7700){
-    S.cycle.accum-=7700;S.cycle.done++;changed=true;
-    showCycleDone();
-  }
-  if(changed)save();
+  if(changed){rebuildCycle();save();}
+  if(S.cycle.done>prevDone)showCycleDone();
   renderHome();
 }
 function showCycleDone(){
@@ -395,9 +417,9 @@ function showCycleDone(){
 function closeCycleModal(){$('#cycleMask').classList.remove('on');save();renderHome()}
 
 /* ---- 缺口防错机制 ----
-   根因：settle() 结算后快照被锁死，之后再补录/修改那天的饮食或 Watch 消耗，
-   deficitSnap 不会更新，周期累计就会算错。
-   修复：任何一天的数据发生变化时，若该天已结算，自动重算快照并同步修正周期累计。 */
+   已结算日的 BMR 已冻结，体重变化不会再引发历史重算。
+   只有两类改动会触发重算：改了已结算日的饮食 / 补改了那天的 Watch 消耗。
+   重算后调用 rebuildCycle() 整体重建账本，永不出现"越修越错"。 */
 function onDataChanged(dk){
   const d=S.days[dk];
   if(!d||!d.settled||dk>=todayKey())return;
@@ -405,10 +427,10 @@ function onDataChanged(dk){
   const old=d.deficitSnap??0;
   if(ns===old)return;
   d.deficitSnap=ns;d.recalled=true;
-  S.cycle.accum=Math.max(0,(S.cycle.accum||0)+(ns-old));
-  toast('📅 '+dk.slice(5)+' 缺口已自动重算：'+ns+' 千卡（'+(ns>old?'+':'')+(ns-old)+'），周期累计已同步');
+  rebuildCycle();save();
+  toast('📅 '+dk.slice(5)+' 缺口已自动重算：'+ns+' 千卡（'+(ns>old?'+':'')+(ns-old)+'），周期已同步');
 }
-/* 手动校准：扫描全部已结算日，找出快照与当前记录不一致的天，一键修正并重建周期累计 */
+/* 手动校准：扫描全部已结算日，找出快照与当前记录不一致的天，一键修正并重建周期账本 */
 function auditCalibrate(){
   settle(true);
   const keys=Object.keys(S.days).sort().filter(k=>S.days[k].settled);
@@ -417,21 +439,28 @@ function auditCalibrate(){
   if(!bad.length){save();toast('✅ 校准完成：所有已结算日缺口与记录一致，无需修正');renderHome();renderHist();return}
   const list=bad.map(k=>k.slice(5)+'：'+(S.days[k].deficitSnap??0)+' → '+Math.round(dayTdee(k)-dayIntake(k))).join('\n');
   if(!confirm('发现 '+bad.length+' 天缺口快照与当前记录不一致：\n'+list+'\n\n是否按当前记录全部修正？'))return;
-  const oldAcc=S.cycle.accum||0;
-  keys.forEach(k=>{S.days[k].deficitSnap=Math.round(dayTdee(k)-dayIntake(k));S.days[k].recalled=true});
-  let acc=0;keys.forEach(k=>{acc=Math.max(0,acc+S.days[k].deficitSnap)});
-  S.cycle.accum=acc;
-  save();renderHome();renderHist();
-  toast('🛠 已修正 '+bad.length+' 天，周期累计 '+oldAcc+' → '+acc+' 千卡');
+  const oldAcc=S.cycle.accum||0,oldDone=S.cycle.done||0;
+  bad.forEach(k=>{const d=S.days[k];d.deficitSnap=Math.round(dayTdee(k)-dayIntake(k));d.recalled=true});
+  rebuildCycle();save();renderHome();renderHist();
+  toast('🛠 已修正 '+bad.length+' 天，周期累计 '+oldAcc+' → '+S.cycle.accum+' 千卡'+(S.cycle.done>oldDone?'，完成周期 +'+(S.cycle.done-oldDone):''));
 }
 /* 历史页单日快捷修正（⚠️ 标记的行点击即修） */
 function quickFixDay(k){
   const d=S.days[k];if(!d||!d.settled)return;
   const ns=Math.round(dayTdee(k)-dayIntake(k));
-  if(!confirm('将 '+k+' 缺口快照 '+(d.deficitSnap??0)+' 修正为 '+ns+'？周期累计同步更新。'))return;
-  S.cycle.accum=Math.max(0,(S.cycle.accum||0)+(ns-(d.deficitSnap??0)));
+  if(!confirm('将 '+k+' 缺口快照 '+(d.deficitSnap??0)+' 修正为 '+ns+'？周期账本同步重建。'))return;
   d.deficitSnap=ns;d.recalled=true;
-  save();renderHist();renderHome();toast('✅ '+k.slice(5)+' 已修正');
+  rebuildCycle();save();renderHist();renderHome();toast('✅ '+k.slice(5)+' 已修正');
+}
+/* 撤销某天的结算（纠错 / 误触手动结算后使用）：该天回到未结算状态，周期账本整体重建 */
+function unsettleDay(k){
+  const d=S.days[k];
+  if(!d||!d.settled)return;
+  const snap=d.deficitSnap??0;
+  if(!confirm('撤销 '+k+' 的结算？\n\n该天缺口 '+snap+' 千卡将从周期累计中移除，该天回到未结算状态。\n（修改完那天的数据后，明天打开 App 会按新数据自动重新结算）'))return;
+  d.settled=false;delete d.deficitSnap;delete d.bmrSnap;delete d.recalled;
+  rebuildCycle();save();renderHist();renderHome();
+  toast('↩ '+k.slice(5)+' 结算已撤销，周期累计已重算');
 }
 
 /* ================= 总览 ================= */
@@ -453,6 +482,15 @@ function renderHome(){
   $('#ringPct').textContent=pct+'%';
   $('#ringSub').textContent='已累积 '+S.cycle.accum+' / 7700 千卡缺口';
   $('#cycleDoneTag').textContent='已完成 '+S.cycle.done+' 个周期';
+  // 周期起止与天数明细
+  const ci=$('#cycleInfo');
+  if(ci){
+    let h='';
+    if(S.cycle.start)h+=`📌 本周期：<b>${S.cycle.start.slice(5)}</b> 开始 · 已结算 <b>${S.cycle.days||0}</b> 天 · 累计 ${S.cycle.accum} 千卡`;
+    const recs=S.cycle.records||[];
+    if(recs.length)h+='<div style="margin-top:6px;color:var(--sub);font-size:13px">'+recs.map((r,i)=>`✔ 第${i+1}周期：${r.start.slice(5)} ~ ${r.end.slice(5)} · ${r.days} 天完成`).join('<br>')+'</div>';
+    ci.innerHTML=h;
+  }
   // 节奏预估：近7天日均缺口
   let sum=0,n=0;
   for(let i=1;i<=7;i++){const k=offsetKey(-i);if(S.days[k]&&S.days[k].settled){sum+=(S.days[k].deficitSnap??(dayTdee(k)-dayIntake(k)));n++}}
@@ -492,6 +530,8 @@ const FOODS=[
 ["炸鸡 1块",350],["鸡米花 中份",350],["披萨 2块",570],["卷饼 1个",450],["肉夹馍 1个",450],["煎饼果子 1套",450],
 ["手抓饼 1个",400],["鸡蛋灌饼 1个",420],["馅饼(猪肉) 1个",300],["牛肉馅饼 1个",280],["香河肉饼 1张(约200g)",550],
 ["油饼 1个",400],["葱油饼 1个",300],["烙饼 1张(100g)",255],["千层饼 1块",250],["酱香饼 1块",230],
+["芋头 100g",81],["芋头 1个(约150g)",120],["牛角包 1个(约60g)",240],["可颂 1个",240],
+["猪后腿肉饼(7瘦3肥) 100g(生)",220],["猪后腿肉饼(7瘦3肥) 1个(约100g)",220],["猪后腿肉饼(7瘦3肥) 1个(约150g)",330],
 ["鸡蛋饼 1个",280],["韭菜盒子 1个",280],["菜盒子 1个",250],["芝麻烧饼 1个",280],["糖饼 1个",300],
 ["锅贴 5个",350],["馄饨 1碗(10个)",400],["馄饨 1个",40],["疙瘩汤 1碗",250],["肉龙 1个",350],
 ["豆沙包 1个",210],["奶黄包 1个",200],["三明治 1份",350],["沙拉(含酱) 1份",250],["牛排 1份",450],["意面 1份",550],
@@ -801,7 +841,7 @@ const ACTIONS={
   mountain:{name:'慢速登山',icon:'⛰️',spec:'4-6×30秒 · 组间约30秒 · 骨盆稳定不抬臀塌腰',cfg:{type:'timer',sets:5,minSec:30,maxSec:30,restNote:'组间约30秒'}},
   bgs:{name:'保加利亚深蹲',icon:'🦵',spec:'周三课内④ · 5kg哑铃 · 每侧6×15=90 · 左右交替 · 组间建议等心率降到约100再开始下一组（仅提示，不强制） · 顺序可由教练调整',cfg:{type:'alt',perLegSets:6,repsPerSet:15,restNote:'💡 提示：组间等心率降到约100再开始下一组'}},
   bridge:{name:'臀桥',icon:'🍑',spec:'周三课内⑤ · 戴腰带 · 原杆+1片 · 累计100 · 参考5×20 · 腿课前段或后段均可',cfg:{type:'count',sets:5,perSet:20,total:100,perSetMin:15,perSetMax:20}},
-  legraise:{name:'仰卧上升腿',icon:'🦿',spec:'同核心B（仰卧卷腹为同一动作）· 共100个 · 每组15-20',cfg:{type:'count',total:100,perSetMin:15,perSetMax:20}},
+  legraise:{name:'仰卧上升腿',icon:'🦿',spec:'同核心B（仰卧卷腹为同一动作）· 共100个 · 每组15-20 · 备选：悬垂卷腹（替换而非叠加）',cfg:{type:'count',total:100,perSetMin:15,perSetMax:20}},
   plankFree:{name:'平板支撑(自由)',icon:'🧘',spec:'1-1.5分钟/组×7组 · 组间心率降到100再做',cfg:{type:'timer',sets:7,minSec:60,maxSec:90,hrGate:100}},
   pigeon:{name:'站立鸽子拉伸',icon:'🕊️',spec:'每侧20-30秒×2 · 左右交替 · 轻柔牵拉不强拉到痛',cfg:{type:'free'}},
   /* 自由课（独立可选，不固定日期，不与常规背课叠加） */
@@ -1468,12 +1508,19 @@ function renderHist(){
     const def=d.settled?d.deficitSnap:(tdee-intake);
     /* 防错检查：已结算日的快照与当前记录不一致 → 标 ⚠️，点击即修 */
     const snapDiff=d.settled&&Math.round(d.deficitSnap??0)!==Math.round(tdee-intake);
-    html+=`<div class="hist-row"><span class="d">${k.slice(5)}${d.recalled?' <span title="曾自动重算" style="color:var(--orange)">↻</span>':''}</span><span>${intake} / ${tdee}</span>
+    html+=`<div class="hist-row"><span class="d">${k.slice(5)}${d.recalled?' <span title="曾自动重算" style="color:var(--orange)">↻</span>':''}${d.settled?` <span title="撤销这天的结算（纠错/误触用）" onclick="unsettleDay('${k}')" style="cursor:pointer;color:var(--sub)">↩</span>`:''}</span><span>${intake} / ${tdee}</span>
       <span ${snapDiff?`onclick="quickFixDay('${k}')" style="cursor:pointer;text-decoration:underline dotted"`:''} style="color:${def>0?'var(--green)':'var(--red)'};font-weight:700">${def>0?'+'+def:def}${snapDiff?' <span style="color:var(--orange)">⚠️</span>':''}</span>
       <span>${(d.workouts||[]).length?d.workouts.map(w=>w.icon).join(''):'—'}</span></div>`;
   }
   $('#histList').innerHTML=html||'<p class="small-note">暂无记录</p>';
   $('#histCycles').textContent=S.cycle.done+' 个';
+  const hl=$('#histCycleList');
+  if(hl){
+    const recs=S.cycle.records||[];
+    hl.innerHTML=recs.length
+      ?recs.map((r,i)=>`<div style="padding:7px 0;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;font-variant-numeric:tabular-nums"><span>✔ 第${i+1}周期</span><span style="color:var(--sub)">${r.start.slice(5)} ~ ${r.end.slice(5)} · ${r.days} 天完成</span></div>`).join('')
+      :'<p class="small-note" style="margin:0">还没有完整周期，加油！</p>';
+  }
 }
 function exportData(){
   const blob=new Blob([JSON.stringify(S,null,2)],{type:'application/json'});
