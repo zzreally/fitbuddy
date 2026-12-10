@@ -45,8 +45,8 @@ button.btn.danger{background:var(--red)}
 button.btn:active{opacity:.75}
 .chip{display:inline-flex;align-items:center;background:var(--chip);color:var(--acc);border-radius:999px;padding:7px 13px;font-size:13px;margin:0 6px 6px 0;border:1px solid transparent}
 .chip b{margin-left:4px;font-weight:700}
-input,select{border:1.5px solid var(--line);border-radius:10px;padding:11px 12px;font-size:16px;width:100%;background:#fff;color:var(--ink)}
-input:focus{outline:none;border-color:var(--acc)}
+input,select,textarea{border:1.5px solid var(--line);border-radius:10px;padding:11px 12px;font-size:16px;width:100%;background:#fff;color:var(--ink)}
+input:focus,textarea:focus{outline:none;border-color:var(--acc)}
 .field{margin-bottom:10px}
 .field label{display:block;font-size:12px;color:var(--sub);margin-bottom:4px}
 .ring-wrap{display:flex;flex-direction:column;align-items:center;padding:6px 0 2px}
@@ -910,7 +910,8 @@ function entryCfg(e){
   if(ov.restNote!=null&&ov.restNote!=='')cfg.restNote=ov.restNote;
   const numOv=OV_NUMS.some(f=>ov[f]!=null&&ov[f]!=='');
   return {name:ov.name||base.name,icon:base.icon,
-    spec:(numOv?cfgDesc(cfg)+(base.spec?' · '+base.spec:''):((ov.spec!=null&&ov.spec!=='')?ov.spec:base.spec)),cfg};
+    spec:(numOv?cfgDesc(cfg)+(base.spec?' · '+base.spec:''):((ov.spec!=null&&ov.spec!=='')?ov.spec:base.spec)),cfg,
+    memo:(e.memo||'')};
 }
 function purgeRecycle(){
   if(!S.recycle)return;
@@ -931,6 +932,15 @@ function delPlanEntry(d,eid){
   S.planEdit[d]=S.planEdit[d].filter(x=>x.id!==eid);
   S.recycle.push({rid:rid(),kind:'plan',day:d,entry:JSON.parse(JSON.stringify(f.e)),deletedAt:Date.now()});
   save();renderTrainList();toast('🗑 已删除「'+a.name+'」，30天内可在回收站恢复');
+}
+/* 天内调整动作顺序：dir=-1 上移 / 1 下移 */
+function movePlanEntry(d,eid,dir){
+  const arr=matDay(d),i=arr.findIndex(x=>x.id===eid);
+  if(i<0)return;
+  const j=i+dir;
+  if(j<0||j>=arr.length)return;
+  [arr[i],arr[j]]=[arr[j],arr[i]];
+  save();renderTrainList();
 }
 function openEntryAdd(d){
   const plan=matDay(d);
@@ -968,9 +978,10 @@ function openEntryEdit(d,eid){
     else{nums+=peNum('每组最少秒','pe_minSec',ov.minSec??c.minSec)+peNum('每组最多秒','pe_maxSec',ov.maxSec??c.maxSec)+peNum('组数','pe_sets',ov.sets??c.sets)}
     nums+=peField('组间休息提示','pe_restNote',(ov.restNote??c.restNote)||'','如：组间45-60秒');
   }else if(c.type==='count'){
-    if(c.perSet!=null)nums+=peNum('每组次数','pe_perSet',ov.perSet??c.perSet);
-    else nums+=peNum('每组最少个数','pe_perSetMin',ov.perSetMin??c.perSetMin)+(c.perSetMax!=null?peNum('每组最多个数','pe_perSetMax',ov.perSetMax??c.perSetMax):'');
-    if(c.sets!=null)nums+=peNum('组数','pe_sets',ov.sets??c.sets);
+    nums+=peNum('组数','pe_sets',ov.sets??c.sets);
+    nums+=peNum('每组个数','pe_perSet',ov.perSet??c.perSet);
+    if(c.perSetMin!=null)nums+=peNum('每组最少个数','pe_perSetMin',ov.perSetMin??c.perSetMin);
+    if(c.perSetMax!=null)nums+=peNum('每组最多个数','pe_perSetMax',ov.perSetMax??c.perSetMax);
     if(c.total!=null)nums+=peNum('总次数','pe_total',ov.total??c.total);
   }
   $('#peBox').innerHTML=`<h3>✏️ 编辑动作</h3>
@@ -978,8 +989,9 @@ function openEntryEdit(d,eid){
     ${peField('显示名称（留空=默认名）','pe_name',ov.name||'')}
     ${peField('时段/顺序备注','pe_slot',e.slot||'','如 17-35min / 课内①')}
     ${peField('执行说明（留空=默认说明）','pe_spec',ov.spec!=null?ov.spec:'')}
+    <div class="field"><label>📝 备忘（写在这里，课表和开练时都能看到）</label><textarea id="pe_memo" rows="2" placeholder="如：重量2片(标称10kg)、教练提醒腰挺直、下次试加重…">${e.memo||''}</textarea></div>
     ${nums}
-    <p class="small-note">数字留空 = 沿用原课表设置；改组数/次数后，下次开练按新设置执行</p>
+    <p class="small-note">数字留空 = 沿用原课表设置；组数/每组个数可自由改，改完下次开练按新设置执行；⬆⬇ 可调整当天动作顺序</p>
     <div class="row" style="gap:8px"><button class="btn" onclick="saveEntryEdit('${d}','${eid}')">保存</button><button class="btn ghost" onclick="closePe()">取消</button></div>`;
   $('#peMask').classList.add('on');
 }
@@ -995,6 +1007,8 @@ function saveEntryEdit(d,eid){
   if(rest)ov.restNote=rest;
   OV_NUMS.forEach(f2=>{const v=gv('pe_'+f2);if(v!==''&&v!=null)ov[f2]=v});
   e.ov=Object.keys(ov).length?ov:null;
+  const memo=gv('pe_memo');
+  if(memo)e.memo=memo;else delete e.memo;
   save();closePe();renderTrainList();toast('✅ 已保存修改');
 }
 function closePe(){$('#peMask').classList.remove('on')}
@@ -1072,11 +1086,11 @@ try{
         if(!a)return '';
         const kd=!!done[k];
         const badge=progBadge(a.cfg,prog[k]);
-        const editIcons=(editDay===d&&en.id)?`<span onclick="openEntryEdit('${d}','${en.id}')" style="flex:none;color:var(--sub);font-size:17px;padding:4px;cursor:pointer">✎</span><span onclick="delPlanEntry('${d}','${en.id}')" style="flex:none;color:var(--sub);font-size:17px;padding:4px;cursor:pointer">🗑</span>`:'';
+        const editIcons=(editDay===d&&en.id)?`<span onclick="movePlanEntry('${d}','${en.id}',-1)" style="flex:none;color:var(--sub);font-size:16px;padding:4px;cursor:pointer" title="上移">⬆</span><span onclick="movePlanEntry('${d}','${en.id}',1)" style="flex:none;color:var(--sub);font-size:16px;padding:4px;cursor:pointer" title="下移">⬇</span><span onclick="openEntryEdit('${d}','${en.id}')" style="flex:none;color:var(--sub);font-size:17px;padding:4px;cursor:pointer">✎</span><span onclick="delPlanEntry('${d}','${en.id}')" style="flex:none;color:var(--sub);font-size:17px;padding:4px;cursor:pointer">🗑</span>`:'';
         return `<div style="display:flex;align-items:center;gap:10px;margin:6px 0">
           <span onclick="toggleDone('${k}','${pd}',event)" style="flex:none;width:32px;height:32px;border-radius:50%;border:2px solid ${kd?'var(--green)':'#cbd5e1'};background:${kd?'var(--green)':'transparent'};color:#fff;display:flex;align-items:center;justify-content:center;font-size:16px;font-weight:800;cursor:pointer">${kd?'✓':''}</span>
           <button class="train-card" style="flex:1;margin:0" onclick="startSession('${k}','${pd}'${en.id?",'"+en.id+"'":''})">
-            <div style="flex:1"><div class="tn">${a.icon} ${a.name}</div><div class="td">${a.spec||cfgDesc(a.cfg)}${slot?' · <b>'+slot+'</b>':''}${badge?' · <b style="color:var(--green)">'+badge+'</b>':''}</div></div><div class="go">›</div></button>${editIcons}</div>`;
+            <div style="flex:1"><div class="tn">${a.icon} ${a.name}</div><div class="td">${a.spec||cfgDesc(a.cfg)}${slot?' · <b>'+slot+'</b>':''}${badge?' · <b style="color:var(--green)">'+badge+'</b>':''}</div>${en.memo?'<div class="td" style="color:var(--acc)">📝 '+en.memo.replace(/</g,'&lt;').replace(/\n/g,'<br>')+'</div>':''}</div><div class="go">›</div></button>${editIcons}</div>`;
       }).join('')
       +(editDay===d?`<button class="btn ghost" style="width:100%;margin:8px 0" onclick="openEntryAdd('${d}')">➕ 添加动作到${WD_CN[d]}课表</button>`:'')
       +`</div></details>`;
@@ -1191,7 +1205,7 @@ function startSession(key,planDate,eid){
   let prog=S.progress[planDate][key];
   if(!prog){prog={leg:'L',legL:0,legR:0,setRep:0,reps:0,setsDone:[],times:[],records:[]};S.progress[planDate][key]=prog}
   const resume=prog.reps>0||prog.setRep>0||prog.setsDone.length>0||prog.times.length>0;
-  Sess={key,name:a.name,icon:a.icon,spec:a.spec,cfg:c,leg:prog.leg,legL:prog.legL,legR:prog.legR,setRep:prog.setRep,
+  Sess={key,name:a.name,icon:a.icon,spec:a.spec,memo:a.memo||'',cfg:c,leg:prog.leg,legL:prog.legL,legR:prog.legR,setRep:prog.setRep,
     reps:prog.reps,setsDone:prog.setsDone,times:prog.times,prog,
     startTs:0,restStart:0,timerOn:false,sessionStart:Date.now(),targetHit:false,planDate};
   $('#trainList').style.display='none';$('#trainSession').style.display='block';
@@ -1229,6 +1243,7 @@ function renderSession(){
   const s=Sess,c=s.cfg;let html='';
   html+=`<div class="row between" style="margin-bottom:10px"><button class="btn ghost" style="width:auto" onclick="backToList()">‹ 返回</button><b style="font-size:18px">${s.icon} ${s.name}</b><span style="width:64px"></span></div>`;
   if(s.spec)html+=`<div class="card" style="background:var(--chip);padding:12px 16px"><p class="small-note" style="margin:0;font-size:13px;color:var(--ink)">📋 ${s.spec}</p></div>`;
+  if(s.memo)html+=`<div class="card" style="background:#fffbeb;border:1px solid #fcd34d;padding:12px 16px"><p class="small-note" style="margin:0;font-size:13px;color:var(--ink)">📝 ${s.memo.replace(/</g,'&lt;').replace(/\n/g,'<br>')}</p></div>`;
   html+=recordsHtml(s);
 
   if(c.type==='free'){ /* 自由记录：私教课/拉伸/复杂组合 */
