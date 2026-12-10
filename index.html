@@ -548,7 +548,7 @@ const FOODS=[
 ["芹菜 100g",22],["黄瓜 100g",16],["番茄 100g",20],["茄子 100g",23],["青椒 100g",22],["洋葱 100g",40],
 ["胡萝卜 100g",39],["冬瓜 100g",12],["丝瓜 100g",20],["豆芽 100g",18],["豆腐 100g",82],["豆腐皮 100g",260],
 ["腐竹 100g",460],["千张 100g",300],["豆干 100g",180],["毛豆 100g",130],["玉米粒 100g",110],["蘑菇 100g",25],
-["香菇 100g",30],["金针菇 100g",32],["杏鲍菇 100g",35],["木耳(水发) 100g",27],["海带 100g",15],
+["香菇 100g",30],["金针菇 100g",32],["杏鲍菇 100g",35],["木耳(水发) 100g",27],["海带 100g",15],["海蜇(水发) 100g",50],["凉拌海蜇 1份",90],
 ["西蓝花 1颗(约300g)",110],["胡萝卜 1根(约150g)",60],["白萝卜 100g",21],["山药 100g",57],["南瓜 100g",23],
 ["莲藕 100g",47],["荷兰豆 100g",34],["四季豆 100g",31],["西葫芦 100g",19],["秋葵 100g",37],
 ["芦笋 100g",22],["紫甘蓝 100g",25],["娃娃菜 100g",14],["油菜 100g",25],["茼蒿 100g",24],
@@ -577,12 +577,27 @@ const MEAL_PRESETS=[
 ["麦当劳/肯德基套餐",1000],["轻食沙拉",250],["火锅(正常吃一顿)",1200],["烧烤(喝点啤酒)",1000],
 ["便利店饭团+关东煮",450],["自煮健身餐(鸡胸+米饭+菜)",550]
 ];
+/* 食物使用频次：统计全部历史餐单（含补录、自定义名），用于把最常用的排前面 */
+function foodFreq(){
+  const m={};
+  Object.keys(S.days||{}).forEach(k=>{(S.days[k].meals||[]).forEach(x=>{if(x.name)m[x.name]=(m[x.name]||0)+1})});
+  return m;
+}
+function escFood(s){return String(s).replace(/'/g,"\\'")}
 function searchFood(){
   const q=$('#foodSearch').value.trim().toLowerCase();
   if(!q){$('#foodResults').innerHTML='';return}
-  const hits=FOODS.filter(f=>f[0].toLowerCase().includes(q)).slice(0,10);
+  const freq=foodFreq();
+  /* 历史用过的食物（含手输自定义名）也并入候选，用过的优先，且不再只取10条 */
+  const pool=FOODS.slice();
+  const used={};
+  Object.keys(S.days||{}).forEach(k=>(S.days[k].meals||[]).forEach(x=>{if(x.name&&used[x.name]==null)used[x.name]=x.kcal}));
+  Object.keys(used).forEach(n=>{if(!pool.some(p=>p[0]===n))pool.push([n,used[n]])});
+  const hits=pool.filter(f=>f[0].toLowerCase().includes(q))
+    .sort((a,b)=>(freq[b[0]]||0)-(freq[a[0]]||0))
+    .slice(0,20);
   $('#foodResults').innerHTML=hits.length
-    ?hits.map(f=>`<div class="meal-item" onclick="addFood('${f[0]}',${f[1]})" style="cursor:pointer"><div class="nm">${f[0]}</div><span class="kc">${f[1]} 千卡 ›</span></div>`).join('')
+    ?hits.map(f=>`<div class="meal-item" onclick="addFood('${escFood(f[0])}',${f[1]})" style="cursor:pointer"><div class="nm">${f[0]}${freq[f[0]]?' <span style="font-size:11px;color:var(--orange)">常用×'+freq[f[0]]+'</span>':''}</div><span class="kc">${f[1]} 千卡 ›</span></div>`).join('')
     :'<p class="small-note">没搜到？点「直接输千卡」手动记</p>';
 }
 /* 补录：dietDate=记录目标日期；dietMeal=补录时选的餐次 */
@@ -605,7 +620,6 @@ function addFood(name,kcal){
   const ts=Date.now();
   day(recDate()).meals.push({name,kcal,baseKcal:kcal,portion:1,meal:recMeal(),time:fmtTime(new Date()),ts});
   if(!S.favs.find(f=>f.name===name))S.favs.push({name,kcal});
-  if(S.favs.length>12)S.favs.shift();
   save();$('#foodSearch').value='';$('#foodResults').innerHTML='';if(dietDate===todayKey())$('#foodSearch').focus();
   showAdjust({ts,baseKcal:kcal,portion:1,name,d:recDate()});
   onDataChanged(recDate());renderDiet();renderHome();toast('✅ 已记 '+name+' '+kcal+' 千卡'+(recDate()!==todayKey()?'（补录 '+recDate().slice(5)+'）':''));
@@ -646,7 +660,6 @@ function addMeal(){
   day(recDate()).meals.push({name:name||meal,kcal:Math.round(kcal),baseKcal:Math.round(kcal),portion:1,meal,time:fmtTime(new Date()),ts});
   if(name&&!S.favs.find(f=>f.name===name&&f.kcal===Math.round(kcal))){
     S.favs.push({name,kcal:Math.round(kcal)});
-    if(S.favs.length>12)S.favs.shift();
   }
   save();$('#foodKcal').value='';$('#foodName').value='';
   showAdjust({ts,baseKcal:Math.round(kcal),portion:1,name:name||meal,d:recDate()});
@@ -681,13 +694,16 @@ function renderDiet(){
     items.forEach(x=>{html+=`<div class="meal-item"><div><div class="nm">${x.name}${x.portion&&x.portion!==1?' <span style="color:var(--acc)">×'+x.portion+'</span>':''}</div><div class="mt">${x.time}</div></div><div class="row"><span class="kc">${x.kcal}</span><button class="del" onclick="delMeal(${x.ts})">✕</button></div></div>`});
   });
   $('#mealList').innerHTML=html||'<p class="small-note">还没记录，先记一餐吧</p>';
-  $('#favChips').innerHTML=S.favs.length?S.favs.map((f,i)=>`<span class="chip" onclick="quickFav(${i})">${f.name}<b>${f.kcal}</b></span>`).join(''):'<span class="small-note">记录过的食物会自动收藏到这里</span>';
+  const freq=foodFreq();
+  /* 按历史使用次数排序：最常用的在最前；名称前标记次数 */
+  const favIdx=S.favs.map((f,i)=>i).sort((a,b)=>(freq[S.favs[b].name]||0)-(freq[S.favs[a].name]||0));
+  $('#favChips').innerHTML=favIdx.length?favIdx.map(i=>{const f=S.favs[i],n=freq[f.name]||0;return `<span class="chip" data-fav="${i}" onclick="quickFav(${i})">${n>1?'<span style="color:var(--orange);font-size:11px">×'+n+' </span>':''}${f.name}<b>${f.kcal}</b></span>`}).join(''):'<span class="small-note">记录过的食物会自动收藏到这里</span>';
 }
 // 长按删除收藏
 let lpTimer;
 $('#favChips').addEventListener('touchstart',e=>{
   const chip=e.target.closest('.chip');if(!chip)return;
-  lpTimer=setTimeout(()=>{S.favs.splice([...$('#favChips').children].indexOf(chip),1);save();renderDiet();toast('已删除常用项')},600);
+  lpTimer=setTimeout(()=>{const i=parseInt(chip.dataset.fav,10);if(!isNaN(i))S.favs.splice(i,1);save();renderDiet();toast('已删除常用项')},600);
 },{passive:true});
 $('#favChips').addEventListener('touchend',()=>clearTimeout(lpTimer));
 
@@ -978,11 +994,10 @@ function openEntryEdit(d,eid){
     else{nums+=peNum('每组最少秒','pe_minSec',ov.minSec??c.minSec)+peNum('每组最多秒','pe_maxSec',ov.maxSec??c.maxSec)+peNum('组数','pe_sets',ov.sets??c.sets)}
     nums+=peField('组间休息提示','pe_restNote',(ov.restNote??c.restNote)||'','如：组间45-60秒');
   }else if(c.type==='count'){
-    nums+=peNum('组数','pe_sets',ov.sets??c.sets);
-    nums+=peNum('每组个数','pe_perSet',ov.perSet??c.perSet);
-    if(c.perSetMin!=null)nums+=peNum('每组最少个数','pe_perSetMin',ov.perSetMin??c.perSetMin);
-    if(c.perSetMax!=null)nums+=peNum('每组最多个数','pe_perSetMax',ov.perSetMax??c.perSetMax);
-    if(c.total!=null)nums+=peNum('总次数','pe_total',ov.total??c.total);
+    const baseTotal=c.total||((c.sets||1)*(c.perSet||c.perSetMin||1));
+    nums+=peNum('每组个数（改这个，组数自动算）','pe_perSet',ov.perSet??c.perSet??c.perSetMin);
+    nums+=peNum('组数（自动=总数÷每组）','pe_sets',ov.sets??c.sets);
+    nums+=peNum('总个数（保持不变）','pe_total',ov.total??baseTotal);
   }
   $('#peBox').innerHTML=`<h3>✏️ 编辑动作</h3>
     <p style="margin-bottom:10px">${base.icon} <b>${a.name}</b> <span style="color:var(--sub);font-size:12px">· ${WD_CN[d]} 课表</span></p>
@@ -993,6 +1008,12 @@ function openEntryEdit(d,eid){
     ${nums}
     <p class="small-note">数字留空 = 沿用原课表设置；组数/每组个数可自由改，改完下次开练按新设置执行；⬆⬇ 可调整当天动作顺序</p>
     <div class="row" style="gap:8px"><button class="btn" onclick="saveEntryEdit('${d}','${eid}')">保存</button><button class="btn ghost" onclick="closePe()">取消</button></div>`;
+  /* 联动：总数不变，改每组个数或总个数时自动算组数 */
+  if(c.type==='count'){
+    const per=$('#pe_perSet'),sets=$('#pe_sets'),tot=$('#pe_total');
+    const sync=()=>{const p=parseInt(per.value,10),t=parseInt(tot.value,10);if(p>0&&t>0)sets.value=Math.max(1,Math.ceil(t/p))};
+    per&&per.addEventListener('input',sync);tot&&tot.addEventListener('input',sync);sync();
+  }
   $('#peMask').classList.add('on');
 }
 function saveEntryEdit(d,eid){
@@ -1205,7 +1226,8 @@ function startSession(key,planDate,eid){
   let prog=S.progress[planDate][key];
   if(!prog){prog={leg:'L',legL:0,legR:0,setRep:0,reps:0,setsDone:[],times:[],records:[]};S.progress[planDate][key]=prog}
   const resume=prog.reps>0||prog.setRep>0||prog.setsDone.length>0||prog.times.length>0;
-  Sess={key,name:a.name,icon:a.icon,spec:a.spec,memo:a.memo||'',cfg:c,leg:prog.leg,legL:prog.legL,legR:prog.legR,setRep:prog.setRep,
+  const totalBase=c.total||((c.sets&&(c.perSet||c.perSetMin))?c.sets*(c.perSet||c.perSetMin):0);
+  Sess={key,name:a.name,icon:a.icon,spec:a.spec,memo:a.memo||'',cfg:c,eid:eid||null,totalBase,leg:prog.leg,legL:prog.legL,legR:prog.legR,setRep:prog.setRep,
     reps:prog.reps,setsDone:prog.setsDone,times:prog.times,prog,
     startTs:0,restStart:0,timerOn:false,sessionStart:Date.now(),targetHit:false,planDate};
   $('#trainList').style.display='none';$('#trainSession').style.display='block';
@@ -1291,10 +1313,11 @@ function renderSession(){
       </div>
       <button class="btn ghost" style="width:100%;margin-top:8px" onclick="finishAllPerPlan()">✓ 直接打卡完成（按课表 ${c.targetMin} 分钟记）</button>`:''}</div>`;
   }else{ /* 计数类 */
-    const perTxt=c.perSet?('/'+c.perSet):(c.perSetMin?('/'+c.perSetMin+(c.perSetMax?'-'+c.perSetMax:'')):'/本组');
     const minPer=c.perSet||c.perSetMin||1;
+    const effSets=s.totalBase?Math.max(1,Math.ceil(s.totalBase/minPer)):c.sets;
+    const perTxt='/'+minPer;
     const done=sumArr(s.setsDone)+s.reps;
-    const grpTxt=c.sets?`第 ${Math.min(s.setsDone.length+1,c.sets)} / ${c.sets} 组`:'';
+    const grpTxt=effSets?`第 ${Math.min(s.setsDone.length+1,effSets)} / ${effSets} 组`:'';
     html+=`<div class="card" style="text-align:center">
       <div class="rep-num">${s.reps}<span style="font-size:26px;color:var(--sub)">${perTxt}</span></div>
       <div class="rep-sub">${grpTxt}${c.total?' · 总进度 '+done+'/'+c.total:''} · 已完成 ${s.setsDone.length} 组 ${s.setsDone.length?`(${s.setsDone.join('·')})`:''}</div>
@@ -1308,6 +1331,15 @@ function renderSession(){
         <input id="manualReps" type="number" inputmode="numeric" placeholder="懒得点？直接输当前组个数" style="flex:1;text-align:center">
         <button class="btn ghost" style="width:auto" onclick="fillReps()">填入</button>
       </div>
+      <div style="margin-top:12px;padding:10px 12px;background:var(--chip);border-radius:12px">
+        <div style="font-size:12px;color:var(--sub);margin-bottom:6px">⚙️ 每组个数（改完组数自动变，总数不变）</div>
+        <div class="row" style="gap:6px">
+          <button class="btn ghost" style="width:auto;padding:8px 12px" onclick="stepPer(-1)">－</button>
+          <input id="perSetInput" type="number" inputmode="numeric" value="${minPer}" style="flex:1;text-align:center;font-weight:800" onchange="applyPerSet()">
+          <button class="btn ghost" style="width:auto;padding:8px 12px" onclick="stepPer(1)">＋</button>
+        </div>
+        <p class="small-note" style="margin:6px 0 0" id="perSetInfo">${s.totalBase?('总 '+s.totalBase+' 个 · 每组 '+minPer+' 个 → '+Math.max(1,Math.ceil(s.totalBase/minPer))+' 组'):'当前动作未设总数，改每组只影响单组目标'}</p>
+      </div>
       <button class="btn ghost" style="width:100%;margin-top:8px" onclick="finishAllPerPlan()">✅ 没空数了，按计划直接记全部完成</button>
       <p class="small-note">做完一组点「本组结束」休息；输错直接输正确数字覆盖 💪</p></div>`;
     if(!s.timerOn){s.timerOn=true;s.startTs=Date.now();reqWake();
@@ -1318,6 +1350,29 @@ function renderSession(){
 const sumArr=a=>a.reduce((x,y)=>x+y,0);
 const fmtDur=ms=>{const s=Math.floor(ms/1000);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
 
+/* 每组个数随时可调：总数不变，组数 = ceil(总数/每组)；同步写回课表 ov，下次开练沿用 */
+function stepPer(d){
+  const s=Sess,c=s.cfg;
+  const cur=parseInt($('#perSetInput').value,10)||c.perSet||c.perSetMin||1;
+  $('#perSetInput').value=Math.max(1,cur+d);
+  applyPerSet();
+}
+function applyPerSet(){
+  const s=Sess,c=s.cfg;
+  if(c.type==='alt'||c.type==='timer'||c.type==='free')return;
+  const v=parseInt($('#perSetInput').value,10);
+  if(!v||v<1){toast('每组个数要大于0');$('#perSetInput').value=c.perSet||c.perSetMin||1;return}
+  c.perSet=v;
+  const sets=s.totalBase?Math.max(1,Math.ceil(s.totalBase/v)):c.sets;
+  c.sets=sets;
+  /* 已完成的组数超过新组数时，按总数口径继续（不强行截断已练记录） */
+  if(s.eid){
+    const f=findEntry(s.eid);
+    if(f){f.e.ov=f.e.ov||{};f.e.ov.perSet=v;f.e.ov.sets=sets;f.e.ov.total=s.totalBase||c.total;save()}
+  }
+  syncProg();renderSession();
+  toast(s.totalBase?('每组 '+v+' 个 · 共 '+sets+' 组（总 '+s.totalBase+' 不变）'):('每组改为 '+v+' 个'));
+}
 function repOne(){
   const s=Sess,c=s.cfg;
   if(c.type==='alt'){
